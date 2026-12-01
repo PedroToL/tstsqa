@@ -2,7 +2,7 @@
 
 Bias reduction for two-sample two-stage (TSTS) survey-to-survey imputation
 via quantile adjustment, implementing the method described in Torres-Lopez,
-*"Bias Reduction in TSTSLS Applications: A Quantile Adjustment Method."*
+*"Bias Reduction in Two-Sample Two-Stage Imputation: A Quantile Adjustment Method."*
 
 ## What the method does
 
@@ -67,6 +67,17 @@ result <- qa_fit(donor, target, y_var = "y", x_vars = "X", outcome_scale = "log"
 head(result$y_adjusted)
 #> [1]  0.867  7.353  0.831  1.082 10.041  1.187
 
+result
+#> <qa_fit result>
+#>   Outcome scale:      log
+#>   Predictors:         X
+#>   Donor observations: 2500
+#>   Target observations:2500
+#>   y_adjusted range:   [0.019, 805.4]
+#>   Outside donor predictions: 0.16% of target
+#>   Beyond the spline grid:    1.08% of target
+#>   Rank reversals:            3 (Spearman 1.0000)
+
 plot(result, annotate_p = 0.9)
 ```
 
@@ -79,6 +90,33 @@ sample. `plot(result, annotate_p = 0.9)` (above) shows the quantile-gap
 function $\hat\eta(p)$ that produced them: the raw grid estimates as
 points, the smoothed curve used internally, and, since `annotate_p = 0.9`,
 the exact adjustment applied at the 90th percentile.
+
+The call also warns that 4 target observations have predictions outside the
+range of the donor's predictions. Their positions sit at the boundary, so
+their adjustment is extrapolated. The printout reports three checks on the
+result:
+
+- **Outside donor predictions** (`result$share_outside_range`): the share of
+  the target outside the donor's predicted support. This is the one that
+  warns.
+- **Beyond the spline grid** (`result$share_outside_grid`): the share whose
+  position lies below the first or above the last grid point, where the
+  spline extrapolates. About `2 / (n_grid + 1)` of the target falls here even
+  under perfect support, so it does not warn.
+- **Rank reversals** (`result$rank_reversals`): adjacent pairs of target
+  observations, ordered by prediction, whose adjusted values come out in the
+  opposite order. The population adjustment keeps ranks, but the smoothed
+  estimate can dip locally, so a handful of tiny swaps is normal.
+
+Tied predictions share one position, and therefore one adjustment.
+
+### Survey weights
+
+Pass `donor_weights` to weight the donor sample. The weights enter the first
+stage, both empirical quantile functions and the empirical CDF that assigns
+target positions. They are rescaled to average one internally, so any
+positive common scale gives the same result. `qa_diagnose()` also takes
+`target_weights` for the target-sample moments.
 
 ### 2. Screen predictors and estimate the regime with `qa_diagnose()`
 
@@ -110,12 +148,12 @@ diagnosis <- qa_diagnose(donor2, target2, y_var = "y", z_vars = c("z1", "z2"),
 #> Variables: X1, X2, X3
 #> Bootstrap progress: 1/30 (3%) - ETA: -- ... 30/30 (100%) - ETA: 0s
 #> Top 5 S_i(z_k) pairs (mean, 95% CI across 30 subsamples):
-#>  predictor z_var       mean_S     ci_lower     ci_upper
-#>         X2    z1 2708.3087955 493.52607164 1.577892e+04
-#>         X3    z2    2.4326821   2.21827069 2.666602e+00
-#>         X2    z2    2.2685998   0.06162247 2.237798e+01
-#>         X1    z2    1.0571185   0.99256450 1.140386e+00
-#>         X1    z1    0.2465681   0.22015387 2.654167e-01
+#>  predictor z_var   mean_S ci_lower ci_upper median_S share_above_tau
+#>         X2    z1 2710.000 494.0000 1.58e+04 1150.000          1.0000
+#>         X3    z2    2.430   2.2200 2.67e+00    2.440          0.0000
+#>         X2    z2    2.270   0.0616 2.24e+01    0.470          0.0667
+#>         X1    z2    1.060   0.9930 1.14e+00    1.050          0.0000
+#>         X1    z1    0.247   0.2200 2.65e-01    0.248          0.0000
 #>
 #> At least one pair exceeds tau = 10.0: mean S(X2, z1) = 2708.31
 #> Removing 'X2'.
@@ -124,11 +162,11 @@ diagnosis <- qa_diagnose(donor2, target2, y_var = "y", z_vars = c("z1", "z2"),
 #> Variables: X1, X3
 #> Bootstrap progress: 1/30 (3%) - ETA: -- ... 30/30 (100%) - ETA: 0s
 #> Top 4 S_i(z_k) pairs (mean, 95% CI across 30 subsamples):
-#>  predictor z_var      mean_S     ci_lower    ci_upper
-#>         X3    z2 2.464832776 2.223415e+00 2.673477826
-#>         X1    z2 1.053180132 9.681558e-01 1.162441546
-#>         X1    z1 0.234582455 1.969436e-01 0.276808184
-#>         X3    z1 0.001597067 1.488534e-05 0.007081496
+#>  predictor z_var mean_S ci_lower ci_upper median_S share_above_tau
+#>         X3    z2 2.4600 2.22e+00  2.67000 2.520000               0
+#>         X1    z2 1.0500 9.68e-01  1.16000 1.050000               0
+#>         X1    z1 0.2350 1.97e-01  0.27700 0.236000               0
+#>         X3    z1 0.0016 1.49e-05  0.00708 0.000699               0
 #>
 #> No pair exceeds tau = 10.0. Variable selection converged.
 #>
@@ -155,7 +193,11 @@ it improves the fit for `y`. `X1` and `X3` survive, both comfortably under
 the screening thresholds shown as dashed lines. `plot(diagnosis)` shows the
 top 5 pairs by default (`n =` to show more or fewer); `diagnosis$S_table`
 holds every (predictor, z) pair among the survivors, not just what's
-plotted. `diagnosis$R2_y_donor`, `diagnosis$cov_yhat_eta` and, for each `z`,
+plotted. Alongside the mean ratio, which the screening rule uses, it reports
+the median ratio and the share of subsamples above `tau`, which show whether
+a large mean comes from a few extreme subsamples. Support warnings from the
+subsample fits are collected into a single warning at the end.
+`diagnosis$R2_y_donor`, `diagnosis$cov_yhat_eta` and, for each `z`,
 `diagnosis$rho_star` and `diagnosis$cov_eta_z` each hold
 `mean`/`ci_lower`/`ci_upper`: the first-stage fit quality, the covariance
 between the prediction and the adjustment, the residual correlation at which

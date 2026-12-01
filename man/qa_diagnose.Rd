@@ -28,10 +28,11 @@ columns.}
 \item{target_data}{Data frame containing the target sample. Must include
 all \code{x_vars} and \code{z_vars}, with no missing values in these
 columns. For any \code{x_vars} column that is a factor or character,
-every level present in \code{target_data} must also appear in
+every category observed in \code{target_data} must also be observed in
 \code{donor_data} (checked upfront and rejected with \code{stop()}
-otherwise); a level present in \code{donor_data} but absent from
-\code{target_data} triggers a \code{warning()} instead.}
+otherwise). The check uses the values present, not \code{levels()}, so
+a declared but empty level does not hide a missing category. A category
+observed only in \code{donor_data} is harmless and not reported.}
 
 \item{y_var}{Character string naming the outcome column in
 \code{donor_data}. Must not also appear in \code{x_vars} or
@@ -69,7 +70,7 @@ suggested default. Set to \code{Inf} (or any value at or above your
 sample size) to always bootstrap from the FULL sample instead of a
 capped subsample. This matters in particular for categorical
 predictors with rare levels: capping at a small \eqn{n^*} increases
-the chance that a bootstrap draw or cross-validation fold ends up
+the chance that a bootstrap draw ends up
 with zero observations of some level, which causes
 \code{predict()} to fail with an "has new levels" error when that
 level does appear elsewhere. Raising (or removing) the cap reduces,
@@ -110,13 +111,17 @@ A list (class \code{"qa_diagnose"}) with components:
     survived Variable Selection; the final predictor set.}
   \item{removed_predictors}{A list of removal events, each with the
     iteration number, the removed predictor, the \code{z_var} that
-    triggered removal, and the bootstrap mean/95\% CI of \eqn{S} at the
-    time of removal.}
+    triggered removal, and the bootstrap mean/95\% CI, median and share
+    of subsamples above \code{tau} of \eqn{S} at the time of removal.}
   \item{S_table}{Data frame of every (predictor, z_var) pair among the
     final survivors, with \code{mean_S}, \code{ci_lower}, and
     \code{ci_upper} (from the last Variable Selection iteration), ordered
-    highest to lowest \code{mean_S}. \code{plot()} shows only the top few
-    rows; use this directly for the complete table.}
+    highest to lowest \code{mean_S}. \code{median_S} and
+    \code{share_above_tau}, the share of subsamples in which the ratio
+    exceeds \code{tau}, help read a mean pulled up by a few very large
+    ratios. The screening rule itself uses \code{mean_S}. \code{plot()}
+    shows only the top few rows; use this directly for the complete
+    table.}
   \item{R2_y_donor}{A list with \code{mean}, \code{ci_lower}, and
     \code{ci_upper}: the bootstrapped in-sample \eqn{R^2_{y,d}} of the
     final predictor set. Always unweighted, regardless of
@@ -162,9 +167,13 @@ A list (class \code{"qa_diagnose"}) with components:
     \eqn{E[z_k \mid \mathbf{X}]} -- typically large for a binary
     \eqn{z_k} fitted by OLS. \code{cov_eta_z} is that raw-\eqn{z_k}
     covariance, and \code{sign_agrees} records whether the factorised
-    channel and it share a sign. A large \code{gap_gbar_linear_pct}
-    invalidates the channel's magnitude but not its sign, since
-    \eqn{\mathrm{Cov}(\hat y, \tilde\eta) \ge 0}. Neither gap bears on
+    channel and it share a sign. The factorised channel always has the
+    sign of \eqn{\theta_k}, since \eqn{\mathrm{Cov}(\hat y, \tilde\eta)
+    \ge 0}, but the actual channel need not: it is guaranteed to share
+    that sign only when \eqn{\bar g} is monotone in predicted income. A
+    large \code{gap_gbar_linear_pct} can therefore misstate the sign as
+    well as the magnitude, which is what \code{sign_agrees} checks in the
+    sample. Neither gap bears on
     \eqn{\lambda}, whose denominator \eqn{\mathrm{Cov}(\varepsilon,
     z)} is not estimable in a genuine TSTS application.}
   \item{theta}{A list with \code{mean}, \code{ci_lower}, \code{ci_upper}
@@ -196,12 +205,11 @@ Use \code{plot()} on the returned object for the top \eqn{S_i(z_k)}
 pairs, and \code{print()} for a formatted summary.
 }
 \description{
-Implements Section 5.4 of Torres-Lopez, "Bias Reduction in TSTSLS
-Applications: A Quantile Adjustment Method," end to end: bootstrap-based
-screening of candidate predictors against the external variable(s)
-\eqn{z_k}, a cross-validated search over the surviving predictors for the
-best first-stage specification, and the regime diagnostic \eqn{\rho^*}
-(Eq. 12) evaluated on the selected specification.
+Implements Section 4.4 of Torres-Lopez, "Bias Reduction in Two-Sample
+Two-Stage Imputation: A Quantile Adjustment Method," end to end:
+bootstrap-based screening of candidate predictors against the external
+variable(s) \eqn{z_k}, and the regime diagnostic \eqn{\rho^*} evaluated
+on the surviving specification.
 }
 \details{
 The function proceeds in two phases:

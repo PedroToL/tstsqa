@@ -1,6 +1,6 @@
 # ============================================================================
 # qa_diagnose(): Variable selection and regime diagnostic implementing
-# Section 5.4's screening procedure, plus the regime diagnostic (Eq. 12):
+# the screening procedure and the regime diagnostic of Section 4.4:
 #
 #   VARIABLE SELECTION: for each candidate predictor set, starting from the
 #   full model, draw B subsamples of size n* = min(n, subsample_cap) from
@@ -175,12 +175,11 @@
 
 #' Predictor Selection and Regime Diagnostic for TSTS Quantile Adjustment
 #'
-#' Implements Section 5.4 of Torres-Lopez, "Bias Reduction in TSTSLS
-#' Applications: A Quantile Adjustment Method," end to end: bootstrap-based
-#' screening of candidate predictors against the external variable(s)
-#' \eqn{z_k}, a cross-validated search over the surviving predictors for the
-#' best first-stage specification, and the regime diagnostic \eqn{\rho^*}
-#' (Eq. 12) evaluated on the selected specification.
+#' Implements Section 4.4 of Torres-Lopez, "Bias Reduction in Two-Sample
+#' Two-Stage Imputation: A Quantile Adjustment Method," end to end:
+#' bootstrap-based screening of candidate predictors against the external
+#' variable(s) \eqn{z_k}, and the regime diagnostic \eqn{\rho^*} evaluated
+#' on the surviving specification.
 #'
 #' @details
 #' The function proceeds in two phases:
@@ -228,10 +227,11 @@
 #' @param target_data Data frame containing the target sample. Must include
 #'   all \code{x_vars} and \code{z_vars}, with no missing values in these
 #'   columns. For any \code{x_vars} column that is a factor or character,
-#'   every level present in \code{target_data} must also appear in
+#'   every category observed in \code{target_data} must also be observed in
 #'   \code{donor_data} (checked upfront and rejected with \code{stop()}
-#'   otherwise); a level present in \code{donor_data} but absent from
-#'   \code{target_data} triggers a \code{warning()} instead.
+#'   otherwise). The check uses the values present, not \code{levels()}, so
+#'   a declared but empty level does not hide a missing category. A category
+#'   observed only in \code{donor_data} is harmless and not reported.
 #' @param y_var Character string naming the outcome column in
 #'   \code{donor_data}. Must not also appear in \code{x_vars} or
 #'   \code{z_vars}.
@@ -261,7 +261,7 @@
 #'   sample size) to always bootstrap from the FULL sample instead of a
 #'   capped subsample. This matters in particular for categorical
 #'   predictors with rare levels: capping at a small \eqn{n^*} increases
-#'   the chance that a bootstrap draw or cross-validation fold ends up
+#'   the chance that a bootstrap draw ends up
 #'   with zero observations of some level, which causes
 #'   \code{predict()} to fail with an "has new levels" error when that
 #'   level does appear elsewhere. Raising (or removing) the cap reduces,
@@ -298,13 +298,17 @@
 #'     survived Variable Selection; the final predictor set.}
 #'   \item{removed_predictors}{A list of removal events, each with the
 #'     iteration number, the removed predictor, the \code{z_var} that
-#'     triggered removal, and the bootstrap mean/95\% CI of \eqn{S} at the
-#'     time of removal.}
+#'     triggered removal, and the bootstrap mean/95\% CI, median and share
+#'     of subsamples above \code{tau} of \eqn{S} at the time of removal.}
 #'   \item{S_table}{Data frame of every (predictor, z_var) pair among the
 #'     final survivors, with \code{mean_S}, \code{ci_lower}, and
 #'     \code{ci_upper} (from the last Variable Selection iteration), ordered
-#'     highest to lowest \code{mean_S}. \code{plot()} shows only the top few
-#'     rows; use this directly for the complete table.}
+#'     highest to lowest \code{mean_S}. \code{median_S} and
+#'     \code{share_above_tau}, the share of subsamples in which the ratio
+#'     exceeds \code{tau}, help read a mean pulled up by a few very large
+#'     ratios. The screening rule itself uses \code{mean_S}. \code{plot()}
+#'     shows only the top few rows; use this directly for the complete
+#'     table.}
 #'   \item{R2_y_donor}{A list with \code{mean}, \code{ci_lower}, and
 #'     \code{ci_upper}: the bootstrapped in-sample \eqn{R^2_{y,d}} of the
 #'     final predictor set. Always unweighted, regardless of
@@ -350,9 +354,13 @@
 #'     \eqn{E[z_k \mid \mathbf{X}]} -- typically large for a binary
 #'     \eqn{z_k} fitted by OLS. \code{cov_eta_z} is that raw-\eqn{z_k}
 #'     covariance, and \code{sign_agrees} records whether the factorised
-#'     channel and it share a sign. A large \code{gap_gbar_linear_pct}
-#'     invalidates the channel's magnitude but not its sign, since
-#'     \eqn{\mathrm{Cov}(\hat y, \tilde\eta) \ge 0}. Neither gap bears on
+#'     channel and it share a sign. The factorised channel always has the
+#'     sign of \eqn{\theta_k}, since \eqn{\mathrm{Cov}(\hat y, \tilde\eta)
+#'     \ge 0}, but the actual channel need not: it is guaranteed to share
+#'     that sign only when \eqn{\bar g} is monotone in predicted income. A
+#'     large \code{gap_gbar_linear_pct} can therefore misstate the sign as
+#'     well as the magnitude, which is what \code{sign_agrees} checks in the
+#'     sample. Neither gap bears on
 #'     \eqn{\lambda}, whose denominator \eqn{\mathrm{Cov}(\varepsilon,
 #'     z)} is not estimable in a genuine TSTS application.}
 #'   \item{theta}{A list with \code{mean}, \code{ci_lower}, \code{ci_upper}
@@ -468,7 +476,7 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
   # --- Input validation: donor/target categorical level consistency -------
   # Checked once, upfront, on the ORIGINAL x_vars -- a level present in
   # target but absent from donor would otherwise surface as a cryptic
-  # "has new levels" error deep inside the bootstrap/CV loops, potentially
+  # "has new levels" error deep inside the bootstrap loops, potentially
   # after substantial computation.
   .check_factor_levels(donor_data, target_data, x_vars)
 
@@ -593,6 +601,12 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     S_ci_lower <- apply(S_boot, c(1, 2), stats::quantile, probs = 0.025, na.rm = TRUE)
     S_ci_upper <- apply(S_boot, c(1, 2), stats::quantile, probs = 0.975, na.rm = TRUE)
 
+    # Reported alongside the mean, which the rule uses: a few subsamples with
+    # a near-zero income contribution can make the mean very large, and the
+    # median and the share above tau show whether that is what happened.
+    S_median    <- apply(S_boot, c(1, 2), stats::median, na.rm = TRUE)
+    S_share_tau <- apply(S_boot, c(1, 2), function(v) mean(v > tau, na.rm = TRUE))
+
     # (d) Full table of S(z_k), all (predictor, z_var) pairs, ordered highest
     # to lowest mean_S. Stored in full on the return value (not just top 5)
     # so callers can inspect every pair, not only what gets printed here.
@@ -601,14 +615,19 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
       z_var     = rep(z_vars, each  = length(active)),
       mean_S    = as.vector(S_mean),
       ci_lower  = as.vector(S_ci_lower),
-      ci_upper  = as.vector(S_ci_upper)
+      ci_upper  = as.vector(S_ci_upper),
+      median_S  = as.vector(S_median),
+      share_above_tau = as.vector(S_share_tau)
     )
     S_table <- S_table[order(-S_table$mean_S), ]
     rownames(S_table) <- NULL
 
     if (verbose >= 2) {
       cat("Top", min(5, nrow(S_table)), "S_i(z_k) pairs (mean, 95% CI across", B, "subsamples):\n")
-      print(utils::head(S_table, 5), row.names = FALSE)
+      shown <- utils::head(S_table, 5)
+      numeric_cols <- vapply(shown, is.numeric, logical(1))
+      shown[numeric_cols] <- lapply(shown[numeric_cols], signif, digits = 3)
+      print(shown, row.names = FALSE)
     }
 
     # Cannot screen further if only one predictor remains
@@ -634,7 +653,9 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
       removal_log[[length(removal_log) + 1]] <- list(
         iteration = iteration, predictor = i_star, z_var = z_star,
         mean_S = max_S, ci_lower = S_ci_lower[max_idx["row"], max_idx["col"]],
-        ci_upper = S_ci_upper[max_idx["row"], max_idx["col"]]
+        ci_upper = S_ci_upper[max_idx["row"], max_idx["col"]],
+        median_S = S_median[max_idx["row"], max_idx["col"]],
+        share_above_tau = S_share_tau[max_idx["row"], max_idx["col"]]
       )
     } else {
       # (e) Convergence
@@ -665,6 +686,7 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
   channel_boot <- matrix(NA_real_, nrow = B, ncol = length(z_vars), dimnames = list(NULL, z_vars))
   channel_direct_boot <- matrix(NA_real_, nrow = B, ncol = length(z_vars), dimnames = list(NULL, z_vars))
   cov_eta_z_boot <- matrix(NA_real_, nrow = B, ncol = length(z_vars), dimnames = list(NULL, z_vars))
+  support_flags  <- rep(FALSE, B)
   final_start_time <- Sys.time()
 
   for (b in seq_len(B)) {
@@ -713,9 +735,18 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     # even when the FULL donor/target agree overall (checked upfront via
     # .check_factor_levels) -- tolerate that here by skipping this
     # replicate's rho* (left NA) rather than crashing the whole run.
+    # Common-support warnings from the subsample fits are counted and
+    # reported once after the loop rather than once per subsample.
     qa_sub <- tryCatch(
-      qa_fit(donor_sub, target_sub, y_var, active, outcome_scale = outcome_scale,
-             n_grid = n_grid, donor_weights = donor_weights_sub),
+      withCallingHandlers(
+        qa_fit(donor_sub, target_sub, y_var, active, outcome_scale = outcome_scale,
+               n_grid = n_grid, donor_weights = donor_weights_sub),
+        warning = function(w) {
+          if (grepl("common support", conditionMessage(w))) {
+            support_flags[b] <<- TRUE
+            invokeRestart("muffleWarning")
+          }
+        }),
       error = function(e) NULL
     )
     if (is.null(qa_sub)) next
@@ -738,8 +769,8 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     # target_weights, since this is a target-sample population moment.
     cov_yhat_eta_boot[b] <- .wcov(qa_sub$y_hat_target, eta_sub, tw)
 
-    # --- Linear-projection diagnostics (appendix "The Linear Projection
-    # Case") ------------------------------------------------------------
+    # --- Linear-projection diagnostics (Appendix B, "Sign of the Predictor
+    # Channel Under Linearity") ------------------------------------------
     # Under f(X) = beta'X, g(X) = gamma'X and a linear gbar, the slope of
     # gbar on predicted income is
     #     theta_k = gamma' Sigma beta / beta' Sigma beta
@@ -753,11 +784,14 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     # This matters because it is ORACLE-FREE. Unlike lambda, whose
     # denominator Cov(epsilon, z) is unobservable in a genuine TSTS
     # application, theta_k and Cov(y_hat, eta) are both estimable from the
-    # donor and target samples alone. Since Cov(y_hat, eta) >= 0, the SIGN
-    # of the channel is the sign of theta_k, so sign(theta_k) predicts the
-    # direction in which the adjustment moves Cov(eta, z) before any
-    # validation data is seen. Mis-recovery is exactly the case where that
-    # sign opposes the sign of the omitted covariance.
+    # donor and target samples alone. Since Cov(y_hat, eta) >= 0, the
+    # FACTORISED channel has the sign of theta_k. The actual channel
+    # Cov(eta, g(X)) shares that sign when gbar is linear in predicted income
+    # (Appendix B), and is nonnegative whenever gbar is nondecreasing
+    # (Appendix A), but with a gbar that rises and falls it can take either
+    # sign. sign(theta_k) is therefore a prediction of the direction, which
+    # sign_agrees below checks. Mis-recovery is the case where the actual
+    # channel opposes the sign of the omitted covariance.
     #
     # Weighted by target_weights throughout: Sigma, Cov(g(X), y_hat) and
     # Var(y_hat) are all target-population moments.
@@ -775,9 +809,9 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     # predictors. Returning both makes the size of that failure measurable:
     # theta captures only the component of gbar that is linear in y_hat, so
     # the gap between channel_direct and predictor_channel is the part of
-    # gbar orthogonal to y_hat. Signs can be expected to agree even when
-    # magnitudes do not, which is what the sign rule of Equation
-    # (eq:app_sign) actually needs.
+    # gbar orthogonal to y_hat. Signs often agree when magnitudes do not, but
+    # nothing guarantees it unless gbar is monotone, so the sign rule of
+    # Equation (eq:app_sign) can fail as well.
     channel_direct_boot[b, ] <- sapply(z_vars, function(z_k) {
       g_hat <- target_sub[[z_k]] - z_perp_sub[, z_k]
       .wcov(eta_sub, g_hat, tw)
@@ -793,6 +827,13 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
     })
   }
   if (verbose >= 1) cat("\n")
+
+  if (any(support_flags)) {
+    warning(sprintf(
+      "In %d of %d subsamples some target predictions fell outside the range ",
+      sum(support_flags), B
+    ), "of the donor's predictions (common support, Section 4.2); see ?qa_fit.")
+  }
 
   R2_y_donor <- list(
     mean     = mean(r2_boot, na.rm = TRUE),
@@ -841,9 +882,10 @@ qa_diagnose <- function(donor_data, target_data, y_var, z_vars, x_vars,
   #     them is curvature in gbar. Goes to zero when X is jointly normal
   #     (or elliptical) and stays near zero even when z is binary, since
   #     that breaks a different assumption. A small gap licenses reading the
-  #     factorised channel as a magnitude; a large one does not, but leaves
-  #     the SIGN rule intact, since Cov(y_hat, eta) >= 0 makes
-  #     sign(channel) = sign(theta) whatever the shape of gbar.
+  #     factorised channel as a magnitude. A large one does not, and it can
+  #     misstate the sign too: the factorised channel always has the sign of
+  #     theta, but the actual channel shares it only when gbar is monotone.
+  #     sign_agrees records whether the two agree.
   #
   #   gap_index_reduction_pct -- whether the linear projection g_hat stands
   #     in for E[z | X]. Compares Cov(eta, g_hat) against Cov(eta, z) with

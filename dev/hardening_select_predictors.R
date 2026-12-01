@@ -48,10 +48,9 @@ cat("\n=== Log-scale positivity ===\n")
 donor_neg <- donor; donor_neg$y[1] <- -1
 expect_error(qa_diagnose(donor_neg, target, "y", "z1", c("X1","X2"), outcome_scale = "log"), "y <= 0 under log scale")
 
-cat("\n=== tau / B / k_folds / n_grid ===\n")
+cat("\n=== tau / B / n_grid ===\n")
 expect_error(qa_diagnose(donor, target, "y", "z1", c("X1","X2"), tau = -1), "negative tau")
 expect_error(qa_diagnose(donor, target, "y", "z1", c("X1","X2"), B = 1), "B < 2")
-expect_error(qa_diagnose(donor, target, "y", "z1", c("X1","X2"), k_folds = 1), "k_folds < 2")
 expect_error(qa_diagnose(donor, target, "y", "z1", c("X1","X2"), n_grid = 2), "n_grid < 4")
 expect_warning(qa_diagnose(donor, target, "y", "z1", c("X1","X2"), B = 5, verbose = FALSE), "B < 10 warning")
 

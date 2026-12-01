@@ -30,12 +30,11 @@ target <- data.frame(X1 = X1[target_idx], X2 = X2[target_idx], X3 = X3[target_id
 result <- qa_diagnose(
   donor_data = donor, target_data = target,
   y_var = "y", z_vars = c("z1", "z2"), x_vars = c("X1", "X2", "X3"),
-  outcome_scale = "log", tau = 10, B = 20, k_folds = 5, plotting = TRUE
+  outcome_scale = "log", tau = 10, B = 20
 )
 
 cat("\n\n================ SUMMARY ================\n")
-cat("Stage 1 survivors:", paste(result$stage1_survivors, collapse = ", "), "\n")
-cat("Final selected predictors (post Stage 2):", paste(result$selected_predictors, collapse = ", "), "\n")
+cat("Selected predictors:", paste(result$selected_predictors, collapse = ", "), "\n")
 
 cat("\nRemoval log:\n")
 for (entry in result$removed_predictors) {

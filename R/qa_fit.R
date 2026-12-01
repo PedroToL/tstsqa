@@ -23,9 +23,9 @@
 #' empirical quantile-gap function \eqn{\hat\eta(p)} between observed and
 #' predicted outcomes, and applies the corresponding position-specific
 #' correction to the target sample. This implements the quantile adjustment
-#' of Section 4.2 (population level) and Section 5.1 (estimation) of
-#' Torres-Lopez, "Bias Reduction in TSTSLS Applications: A Quantile
-#' Adjustment Method."
+#' of Section 3.2 (population level) and Section 4.1 (estimation) of
+#' Torres-Lopez, "Bias Reduction in Two-Sample Two-Stage Imputation: A
+#' Quantile Adjustment Method."
 #'
 #' @details
 #' The choice of \code{outcome_scale} determines both the estimation scale
@@ -49,10 +49,36 @@
 #' }
 #'
 #' The estimation grid runs from \eqn{1/(n\_grid+1)} to
-#' \eqn{n\_grid/(n\_grid+1)}; a target observation whose predicted rank
-#' falls outside this range triggers a common-support warning (Section
-#' 5.2) and its adjustment relies on \code{smooth.spline}'s own
-#' extrapolation beyond its fitted domain. An earlier version of this
+#' \eqn{n\_grid/(n\_grid+1)}. Two different things can put a target
+#' observation beyond it, and the function reports them separately.
+#' \itemize{
+#'   \item A position below the first or above the last grid point. The
+#'     adjustment there relies on \code{smooth.spline}'s own extrapolation
+#'     beyond its fitted domain. This happens even under perfect common
+#'     support, to about \eqn{1/(n\_grid+1)} of the target at each end, so
+#'     it is recorded (\code{share_outside_grid}) but does not warn.
+#'   \item A prediction below the smallest or above the largest donor
+#'     prediction. Such an observation lies outside the donor's predicted
+#'     support (Section 4.2), its position sits at 0 or 1, and its
+#'     adjustment is pure extrapolation. This is recorded
+#'     (\code{share_outside_range}) and triggers a \code{warning()}.
+#' }
+#' Neither is a complete check of common support in the covariates, which
+#' concerns \eqn{\mathbf{X}} rather than the prediction.
+#'
+#' Tied predictions share one position, the weighted share of donor
+#' predictions at or below their value, \eqn{\hat F_{\hat y_d}(\hat y_t)},
+#' and therefore one adjustment (Section 4.3).
+#'
+#' The population map \eqn{\hat y \mapsto \hat y + \eta(F(\hat y))} is
+#' nondecreasing, but the smoothed estimate need not be.
+#' \code{rank_reversals} counts the adjacent pairs of target observations,
+#' ordered by prediction, whose adjusted values fall where the predictions
+#' rise, and \code{rank_spearman} is the Spearman correlation between
+#' predicted and adjusted values. Zero reversals means the adjustment keeps
+#' the ordering of the predictions exactly.
+#'
+#' On the boundary of the gap, an earlier version of this
 #' function overrode that extrapolation with a windowed linear
 #' approximation, built to keep results reproducible against an
 #' (since-shelved) Python port; Monte Carlo validation found that override
@@ -75,12 +101,17 @@
 #' strictly positive \code{y_var} values, which is not separately checked
 #' here beyond whatever \code{glm()} itself enforces).
 #'
-#' Weighting (via \code{donor_weights}) enters only through the empirical
-#' quantile estimates used to build \eqn{\hat\eta(p)}. It is the caller's
-#' responsibility to have already computed weights appropriate for aligning
-#' the donor's covariate distribution with the target's (e.g., via inverse
-#' probability weighting or entropy balancing); this function does not
-#' estimate weights itself. The spline interpolating the quantile gap is
+#' Weighting (via \code{donor_weights}) enters the first-stage fit, the
+#' two empirical quantile functions used to build \eqn{\hat\eta(p)}, and
+#' the empirical CDF of donor predictions that assigns target positions.
+#' Fitting the first stage with the same weights keeps the residuals
+#' orthogonal to the predictors in the metric the weighted moments use. The
+#' weights are rescaled to average one before use, so any positive common
+#' rescaling gives identical results. It is the caller's responsibility to
+#' supply weights appropriate for the population (survey weights, or weights
+#' aligning the donor's covariate distribution with the target's, e.g. via
+#' inverse probability weighting or entropy balancing); this function does
+#' not estimate weights itself. The spline interpolating the quantile gap is
 #' always fit unweighted, since the weighting has already entered through
 #' the quantile step.
 #'
@@ -91,12 +122,14 @@
 #'   all \code{x_vars}, with no missing values in these columns. \code{y_var}
 #'   is not required (and is not used) in \code{target_data}, since the
 #'   outcome is by construction unobserved in the target sample. For any
-#'   \code{x_vars} column that is a factor or character, every level present
-#'   in \code{target_data} must also appear in \code{donor_data} (checked
-#'   upfront and rejected with \code{stop()} otherwise, since a level never
-#'   seen during fitting cannot be predicted); a level present in
-#'   \code{donor_data} but absent from \code{target_data} triggers a
-#'   \code{warning()} instead, since it does not prevent prediction.
+#'   \code{x_vars} column that is a factor or character, every category
+#'   observed in \code{target_data} must also be observed in
+#'   \code{donor_data} (checked upfront and rejected with \code{stop()}
+#'   otherwise, since a category never seen during fitting has no
+#'   coefficient). The check uses the values present, not \code{levels()},
+#'   so a declared but empty level does not hide a missing category. A
+#'   category observed only in \code{donor_data} is harmless and not
+#'   reported.
 #' @param y_var Character string naming the outcome column in
 #'   \code{donor_data}.
 #' @param x_vars Character vector naming the predictor columns, present in
@@ -106,11 +139,12 @@
 #'   \eqn{(0,1)} used to estimate \eqn{\hat\eta(p)}. Default 200, matching
 #'   the paper's applications.
 #' @param donor_weights Optional numeric vector, length \code{nrow(donor_data)},
-#'   of nonnegative weights used only when computing the weighted empirical
-#'   quantiles in the donor sample. Defaults to \code{NULL}, i.e. uniform
-#'   weights (unweighted quantiles). Weights need not sum to any particular
-#'   value; any positive common scale is equivalent, since quantiles are
-#'   scale-invariant to rescaling of the weights.
+#'   of nonnegative weights for the donor sample, used in the first-stage
+#'   fit, the weighted empirical quantiles and the empirical CDF of donor
+#'   predictions (see Details). Defaults to \code{NULL}, i.e. uniform
+#'   weights. Weights need not sum to any particular value: they are
+#'   rescaled to average one internally, so any positive common scale gives
+#'   the same result.
 #' @param family A \code{family} object (see \code{\link[stats]{family}}),
 #'   used as the \code{glm()} family when \code{outcome_scale = "level"}.
 #'   Defaults to \code{stats::gaussian(link = "log")}, matching earlier
@@ -134,7 +168,7 @@
 #'   \item{Q_yhat_d}{Weighted empirical quantiles of the donor's predicted
 #'     outcome (model scale) at \code{p_grid}.}
 #'   \item{p_target}{Quantile position \eqn{p_t} assigned to each target
-#'     observation.}
+#'     observation. Tied predictions share one position.}
 #'   \item{eta_target}{Realised quantile-gap adjustment \eqn{\tilde\eta_t} for
 #'     each target observation.}
 #'   \item{y_hat_target}{First-stage predicted values in the target sample,
@@ -142,6 +176,18 @@
 #'     scale if \code{"level"}).}
 #'   \item{y_adjusted}{Final quantile-adjusted outcome for the target sample,
 #'     always on the level (original) scale.}
+#'   \item{share_outside_grid}{Share of target observations whose position
+#'     lies below the first or above the last grid point, where the
+#'     adjustment is extrapolated by the spline. Expected to be about
+#'     \eqn{2/(n\_grid+1)} even under perfect common support.}
+#'   \item{share_outside_range}{Share of target observations whose
+#'     prediction lies outside the range of donor predictions (see
+#'     Details).}
+#'   \item{rank_reversals}{Number of adjacent pairs of target observations,
+#'     ordered by prediction, whose adjusted values are in the opposite
+#'     order. Zero when the estimated adjustment preserves ranks.}
+#'   \item{rank_spearman}{Spearman correlation between the predicted and
+#'     adjusted target values, on the model scale.}
 #'
 #' Use \code{plot()} on the returned object for the \eqn{\hat\eta(p)} curve,
 #' and \code{print()} for a formatted one-line summary.
@@ -289,11 +335,19 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
     }
   }
 
+  # Rescale the weights to average one. Hmisc::wtd.quantile() treats weights
+  # as frequencies by default, so its quantiles depend slightly on the scale
+  # of the weights; with weights averaging one they are the same whatever
+  # the scale supplied, and with equal weights they are the type-7 sample
+  # quantiles. The first-stage coefficients and the empirical CDF do not
+  # depend on the scale either way.
+  donor_weights <- donor_weights / mean(donor_weights)
+
   # --- Step 1-2: fit first-stage model on the appropriate scale -----------
   # Log scale: ordinary least squares on log(y). Level scale: Gaussian GLM
   # with a log link, so predictions on the response scale directly target
   # E[y | X] in levels and the additive variance-restoration property holds
-  # without a back-transform (see paper's Section 3.1 footnote).
+  # without a back-transform (see the paper's Appendix D.1).
   #
   # donor_weights IS passed to this fit. An earlier version deliberately
   # left the fit unweighted, on the grounds that the first stage is a
@@ -341,11 +395,25 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   eta_spline <- .build_eta_function(eta_spline_raw)
 
   # --- Step 6: weighted empirical CDF of donor predicted values ------------
-  ord   <- order(y_hat_d)
-  cum_w <- cumsum(donor_weights[ord]) / sum(donor_weights)
-  F_yhat_d <- stats::approxfun(y_hat_d[ord], cum_w,
-                                method = "constant", yleft = 0, yright = 1,
-                                ties = "ordered")
+  # F(v) is the weighted share of donor predictions at or below v. Tied
+  # predictions are collapsed to their last cumulative weight, so every tied
+  # value maps to the share at the top of its tie and tied target
+  # observations share one position (Section 4.3).
+  ord      <- order(y_hat_d)
+  y_sorted <- y_hat_d[ord]
+  cum_w    <- cumsum(donor_weights[ord]) / sum(donor_weights)
+  last_tie <- !duplicated(y_sorted, fromLast = TRUE)
+  y_unique <- y_sorted[last_tie]
+  F_unique <- cum_w[last_tie]
+
+  if (length(y_unique) == 1) {
+    # A constant prediction: every donor sits at the one value.
+    F_yhat_d <- function(v) ifelse(v < y_unique, 0, 1)
+  } else {
+    F_yhat_d <- stats::approxfun(y_unique, F_unique,
+                                  method = "constant", f = 0,
+                                  yleft = 0, yright = 1)
+  }
 
   # --- Step 7: apply to target sample --------------------------------------
   if (outcome_scale == "log") {
@@ -355,22 +423,42 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   }
   p_t <- F_yhat_d(y_hat_t)
 
-  # Common-support check (Section 5.2): if target predictions fall outside
-  # the donor's predicted range, p_t is pushed to the boundary and eta_hat(p_t)
-  # relies on spline extrapolation beyond the estimation grid. We warn and
-  # proceed rather than stop, per the agreed design.
-  grid_range <- range(p_grid)
-  out_of_support <- p_t <= grid_range[1] | p_t >= grid_range[2]
-  if (any(out_of_support)) {
+  # Two separate boundary checks (see Details).
+  #   outside_grid: the position lies beyond the first or last grid point,
+  #     so eta_hat(p_t) is the spline's extrapolation. About 1/(n_grid + 1)
+  #     of the target at each end falls here even under perfect common
+  #     support, so this is recorded but does not warn.
+  #   outside_range: the prediction lies beyond the smallest or largest donor
+  #     prediction, so the observation is outside the donor's predicted
+  #     support (Section 4.2) and its position sits at 0 or 1. This warns.
+  outside_grid  <- p_t < min(p_grid) | p_t > max(p_grid)
+  outside_range <- y_hat_t < min(y_hat_d) | y_hat_t > max(y_hat_d)
+  if (any(outside_range)) {
     warning(sprintf(
-      "%d target observation(s) fall outside the donor's predicted support ",
-      sum(out_of_support)
-    ), "(common support violation, Section 5.2). The quantile-gap correction ",
-    "for these observations relies on extrapolation and may be unreliable.")
+      "%d target observation(s) (%.2f%%) have predictions outside the range of ",
+      sum(outside_range), 100 * mean(outside_range)
+    ), "the donor's predictions (common support, Section 4.2). Their ",
+    "quantile-gap correction is extrapolated and may be unreliable.")
   }
 
   eta_t <- eta_spline(p_t)
   y_tilde_model <- y_hat_t + eta_t
+
+  # Rank check. The population map from y_hat to y_hat + eta is
+  # nondecreasing, but the smoothed estimate need not be. Ordering the target
+  # by prediction, a reversal is an adjacent pair whose predictions rise but
+  # whose adjusted values fall. Tied predictions share one position and one
+  # adjustment, so they cannot produce a reversal.
+  ord_t          <- order(y_hat_t)
+  step_hat       <- diff(y_hat_t[ord_t])
+  step_adjusted  <- diff(y_tilde_model[ord_t])
+  tolerance      <- 1e-10 * max(1, abs(y_tilde_model))
+  rank_reversals <- sum(step_hat > 0 & step_adjusted < -tolerance)
+  rank_spearman  <- if (length(y_hat_t) > 1 && stats::sd(y_hat_t) > 0) {
+    stats::cor(y_hat_t, y_tilde_model, method = "spearman")
+  } else {
+    NA_real_
+  }
 
   # --- Step 8: back-transform only when estimation was done in log space --
   y_adjusted <- if (outcome_scale == "log") exp(y_tilde_model) else y_tilde_model
@@ -387,7 +475,11 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
       p_target     = p_t,
       eta_target   = eta_t,
       y_hat_target = y_hat_t,
-      y_adjusted   = y_adjusted
+      y_adjusted   = y_adjusted,
+      share_outside_grid  = mean(outside_grid),
+      share_outside_range = mean(outside_range),
+      rank_reversals      = rank_reversals,
+      rank_spearman       = rank_spearman
     ),
     class = "qa_fit"
   )
@@ -495,6 +587,14 @@ print.qa_fit <- function(x, ...) {
   cat(sprintf("  Target observations:%d\n", length(x$y_adjusted)))
   cat(sprintf("  y_adjusted range:   [%.4g, %.4g]\n",
               min(x$y_adjusted), max(x$y_adjusted)))
+  if (!is.null(x$share_outside_range)) {
+    cat(sprintf("  Outside donor predictions: %.2f%% of target\n",
+                100 * x$share_outside_range))
+    cat(sprintf("  Beyond the spline grid:    %.2f%% of target\n",
+                100 * x$share_outside_grid))
+    cat(sprintf("  Rank reversals:            %d (Spearman %.4f)\n",
+                x$rank_reversals, x$rank_spearman))
+  }
   cat("\nUse plot(x) for the eta(p) curve; see ?qa_fit for full component list.\n")
   invisible(x)
 }

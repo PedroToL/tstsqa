@@ -281,19 +281,22 @@ test_that("target level absent from donor is rejected upfront", {
   )
 })
 
-test_that("donor level absent from target warns but does not stop", {
+test_that("donor level absent from target is harmless and not reported", {
   d <- make_toy_data()
   d$donor$region  <- factor(sample(c("A", "B", "C"), nrow(d$donor), replace = TRUE))
   d$target$region <- factor(sample(c("A", "B"), nrow(d$target), replace = TRUE))  # donor has extra "C"
-  suppress_common_support <- function(expr) {
-    withCallingHandlers(expr, warning = function(w) {
-      if (grepl("common support", conditionMessage(w))) invokeRestart("muffleWarning")
+  # Independent donor and target draws can put a few target predictions
+  # outside the donor range; that warning is about support, not levels.
+  level_warnings <- character(0)
+  result <- withCallingHandlers(
+    qa_fit(d$donor, d$target, "y", c("X", "region")),
+    warning = function(w) {
+      if (!grepl("common support", conditionMessage(w))) {
+        level_warnings <<- c(level_warnings, conditionMessage(w))
+      }
+      invokeRestart("muffleWarning")
     })
-  }
-  expect_warning(
-    result <- suppress_common_support(qa_fit(d$donor, d$target, "y", c("X", "region"))),
-    "not present in target_data"
-  )
+  expect_length(level_warnings, 0)
   expect_true(is.list(result))
 })
 

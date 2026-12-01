@@ -24,12 +24,14 @@ columns.}
 all \code{x_vars}, with no missing values in these columns. \code{y_var}
 is not required (and is not used) in \code{target_data}, since the
 outcome is by construction unobserved in the target sample. For any
-\code{x_vars} column that is a factor or character, every level present
-in \code{target_data} must also appear in \code{donor_data} (checked
-upfront and rejected with \code{stop()} otherwise, since a level never
-seen during fitting cannot be predicted); a level present in
-\code{donor_data} but absent from \code{target_data} triggers a
-\code{warning()} instead, since it does not prevent prediction.}
+\code{x_vars} column that is a factor or character, every category
+observed in \code{target_data} must also be observed in
+\code{donor_data} (checked upfront and rejected with \code{stop()}
+otherwise, since a category never seen during fitting has no
+coefficient). The check uses the values present, not \code{levels()},
+so a declared but empty level does not hide a missing category. A
+category observed only in \code{donor_data} is harmless and not
+reported.}
 
 \item{y_var}{Character string naming the outcome column in
 \code{donor_data}.}
@@ -44,11 +46,12 @@ both \code{donor_data} and \code{target_data}.}
 the paper's applications.}
 
 \item{donor_weights}{Optional numeric vector, length \code{nrow(donor_data)},
-of nonnegative weights used only when computing the weighted empirical
-quantiles in the donor sample. Defaults to \code{NULL}, i.e. uniform
-weights (unweighted quantiles). Weights need not sum to any particular
-value; any positive common scale is equivalent, since quantiles are
-scale-invariant to rescaling of the weights.}
+of nonnegative weights for the donor sample, used in the first-stage
+fit, the weighted empirical quantiles and the empirical CDF of donor
+predictions (see Details). Defaults to \code{NULL}, i.e. uniform
+weights. Weights need not sum to any particular value: they are
+rescaled to average one internally, so any positive common scale gives
+the same result.}
 
 \item{family}{A \code{family} object (see \code{\link[stats]{family}}),
 used as the \code{glm()} family when \code{outcome_scale = "level"}.
@@ -74,7 +77,7 @@ A list (class \code{"qa_fit"}) with components:
   \item{Q_yhat_d}{Weighted empirical quantiles of the donor's predicted
     outcome (model scale) at \code{p_grid}.}
   \item{p_target}{Quantile position \eqn{p_t} assigned to each target
-    observation.}
+    observation. Tied predictions share one position.}
   \item{eta_target}{Realised quantile-gap adjustment \eqn{\tilde\eta_t} for
     each target observation.}
   \item{y_hat_target}{First-stage predicted values in the target sample,
@@ -82,6 +85,18 @@ A list (class \code{"qa_fit"}) with components:
     scale if \code{"level"}).}
   \item{y_adjusted}{Final quantile-adjusted outcome for the target sample,
     always on the level (original) scale.}
+  \item{share_outside_grid}{Share of target observations whose position
+    lies below the first or above the last grid point, where the
+    adjustment is extrapolated by the spline. Expected to be about
+    \eqn{2/(n\_grid+1)} even under perfect common support.}
+  \item{share_outside_range}{Share of target observations whose
+    prediction lies outside the range of donor predictions (see
+    Details).}
+  \item{rank_reversals}{Number of adjacent pairs of target observations,
+    ordered by prediction, whose adjusted values are in the opposite
+    order. Zero when the estimated adjustment preserves ranks.}
+  \item{rank_spearman}{Spearman correlation between the predicted and
+    adjusted target values, on the model scale.}
 
 Use \code{plot()} on the returned object for the \eqn{\hat\eta(p)} curve,
 and \code{print()} for a formatted one-line summary.
@@ -91,9 +106,9 @@ Fits a first-stage prediction model in the donor sample, constructs the
 empirical quantile-gap function \eqn{\hat\eta(p)} between observed and
 predicted outcomes, and applies the corresponding position-specific
 correction to the target sample. This implements the quantile adjustment
-of Section 4.2 (population level) and Section 5.1 (estimation) of
-Torres-Lopez, "Bias Reduction in TSTSLS Applications: A Quantile
-Adjustment Method."
+of Section 3.2 (population level) and Section 4.1 (estimation) of
+Torres-Lopez, "Bias Reduction in Two-Sample Two-Stage Imputation: A
+Quantile Adjustment Method."
 }
 \details{
 The choice of \code{outcome_scale} determines both the estimation scale
@@ -117,10 +132,36 @@ and the first-stage model family, not just a cosmetic transform:
 }
 
 The estimation grid runs from \eqn{1/(n\_grid+1)} to
-\eqn{n\_grid/(n\_grid+1)}; a target observation whose predicted rank
-falls outside this range triggers a common-support warning (Section
-5.2) and its adjustment relies on \code{smooth.spline}'s own
-extrapolation beyond its fitted domain. An earlier version of this
+\eqn{n\_grid/(n\_grid+1)}. Two different things can put a target
+observation beyond it, and the function reports them separately.
+\itemize{
+  \item A position below the first or above the last grid point. The
+    adjustment there relies on \code{smooth.spline}'s own extrapolation
+    beyond its fitted domain. This happens even under perfect common
+    support, to about \eqn{1/(n\_grid+1)} of the target at each end, so
+    it is recorded (\code{share_outside_grid}) but does not warn.
+  \item A prediction below the smallest or above the largest donor
+    prediction. Such an observation lies outside the donor's predicted
+    support (Section 4.2), its position sits at 0 or 1, and its
+    adjustment is pure extrapolation. This is recorded
+    (\code{share_outside_range}) and triggers a \code{warning()}.
+}
+Neither is a complete check of common support in the covariates, which
+concerns \eqn{\mathbf{X}} rather than the prediction.
+
+Tied predictions share one position, the weighted share of donor
+predictions at or below their value, \eqn{\hat F_{\hat y_d}(\hat y_t)},
+and therefore one adjustment (Section 4.3).
+
+The population map \eqn{\hat y \mapsto \hat y + \eta(F(\hat y))} is
+nondecreasing, but the smoothed estimate need not be.
+\code{rank_reversals} counts the adjacent pairs of target observations,
+ordered by prediction, whose adjusted values fall where the predictions
+rise, and \code{rank_spearman} is the Spearman correlation between
+predicted and adjusted values. Zero reversals means the adjustment keeps
+the ordering of the predictions exactly.
+
+On the boundary of the gap, an earlier version of this
 function overrode that extrapolation with a windowed linear
 approximation, built to keep results reproducible against an
 (since-shelved) Python port; Monte Carlo validation found that override
@@ -143,12 +184,17 @@ choose a family appropriate to the outcome (e.g. a Gamma family requires
 strictly positive \code{y_var} values, which is not separately checked
 here beyond whatever \code{glm()} itself enforces).
 
-Weighting (via \code{donor_weights}) enters only through the empirical
-quantile estimates used to build \eqn{\hat\eta(p)}. It is the caller's
-responsibility to have already computed weights appropriate for aligning
-the donor's covariate distribution with the target's (e.g., via inverse
-probability weighting or entropy balancing); this function does not
-estimate weights itself. The spline interpolating the quantile gap is
+Weighting (via \code{donor_weights}) enters the first-stage fit, the
+two empirical quantile functions used to build \eqn{\hat\eta(p)}, and
+the empirical CDF of donor predictions that assigns target positions.
+Fitting the first stage with the same weights keeps the residuals
+orthogonal to the predictors in the metric the weighted moments use. The
+weights are rescaled to average one before use, so any positive common
+rescaling gives identical results. It is the caller's responsibility to
+supply weights appropriate for the population (survey weights, or weights
+aligning the donor's covariate distribution with the target's, e.g. via
+inverse probability weighting or entropy balancing); this function does
+not estimate weights itself. The spline interpolating the quantile gap is
 always fit unweighted, since the weighting has already entered through
 the quantile step.
 }
