@@ -1,68 +1,33 @@
 # ============================================================================
-# qa_diagnose(): Variable selection and regime diagnostic implementing
-# the screening procedure and the regime diagnostic of Section 4.4:
+# qa_diagnose(): the predictor screen and the regime diagnostic of
+# Section 4.4.
 #
-#   VARIABLE SELECTION: for each candidate predictor set, starting from the
-#   full model, draw B subsamples of size n* = min(n, subsample_cap) from
-#   donor and target (independently; without replacement if n exceeds the
-#   cap, with replacement -- classic bootstrap -- otherwise), compute
-#   S_i(z_k) (in-sample R^2 within each subsample) on every subsample, and
-#   average. If the bootstrap MEAN of any (i, z_k) pair exceeds tau, drop
-#   the predictor with the highest mean S and repeat on a fresh set of B
-#   subsamples for the reduced predictor set. Stop when no pair's mean S
-#   exceeds tau. There is no further subset/specification search: all
-#   survivors of this screening are the final predictor set.
+#   Variable selection. Starting from the full candidate set, draw B
+#   subsamples of size n* = min(n, subsample_cap) from donor and target,
+#   independently (without replacement when n exceeds the cap, with
+#   replacement otherwise), compute S_i(z_k) on each, and average. If the
+#   mean ratio of any (i, z_k) pair exceeds tau, drop the predictor with the
+#   largest mean and repeat on fresh subsamples. Every predictor that
+#   survives is kept.
 #
-#   FINAL ESTIMATION: using the fixed set of survivors, draw a fresh B
-#   subsamples and, on each, compute in-sample R^2_{y,d} and the regime
-#   diagnostic rho* (Eq. 12), giving a bootstrap mean and 95% CI for both
-#   rather than a single point estimate. A final qa_fit() call on the FULL
-#   data (not a subsample) is also returned, for the actual adjustment
-#   applied to the whole target sample.
+#   Final estimation. On fresh subsamples, compute R^2_{y,d}, rho* and the
+#   predictor-channel quantities for the survivors, and report their means
+#   and 95% intervals. A qa_fit() on the full data is returned as well.
 #
-#   Optional donor_weights/target_weights (survey/design weights) are used
-#   EVERYWHERE the corresponding sample is involved: the lm()/glm()
-#   first-stage fits, R^2_{y,d}, S_i(z_k), the z_k ~ x_vars regressions in
-#   the target sample, the quantile step inside every qa_fit() call, and the
-#   rho*/theta/channel calculations. Weighted regression is the point: OLS
-#   forces Cov(eps, X) = 0 only in the metric the model was fit in, so an
-#   unweighted fit paired with weighted moments leaves Cov_weighted(eps, X)
-#   nonzero and breaks the lambda = rho*/rho identity. Uniform weights
-#   reproduce the unweighted results exactly.
+#   donor_weights and target_weights enter every fit and every moment of the
+#   sample they belong to, so the first-stage residuals are orthogonal to the
+#   predictors in the metric of the weighted moments and lambda = rho* / rho
+#   holds exactly. Uniform weights reproduce the unweighted results.
 #
-# HARDENED -- current state:
-#   - Full input validation: types, required columns, numeric checks, no
-#     missing values, y_var/x_vars/z_vars non-overlapping and non-duplicated,
-#     outcome positivity under log scale, tau/B/n_grid sanity checks.
-#   - delta_y_i == 0 (exact) is guarded to avoid NaN/undefined ratios; a
-#     tiny-but-nonzero delta_y_i is left as-is (correct, if extreme, paper
-#     behavior -- not a bug).
-#   - A warning fires if B < 10, since bootstrap means/CIs get unreliable.
-#   - Each Final Estimation bootstrap draw's qa_fit() call is tolerant of a
-#     donor/target level mismatch specific to that subsample (rare, but
-#     possible even when the full donor/target agree overall): that
-#     replicate's rho* is skipped (left NA) rather than crashing the run.
-#
-# Still-open limitations:
-#   - z_k ~ X regressions are always plain OLS (unweighted), regardless of
-#     outcome_scale, since z is not transformed anywhere in the paper.
-#   - Printing is not throttled for very large B, at whatever verbose level
-#     is active.
+#   A subsample whose qa_fit() call fails, as a category missing from that
+#   subsample's donor can make it, is skipped. Common-support warnings from
+#   the subsample fits are collected into one warning.
 # ============================================================================
 
-# NOTE: this file depends on qa_fit() (defined in
-# qa_fit.R). In the eventual package structure, all R/ files are
-# loaded together automatically and no explicit source() is needed. Until
-# then, callers of this file must source("R/qa_fit.R") first.
-
 # --- Small internal helper: fit the first stage and compute in-sample R^2 -
-# The fit IS weighted when weights are supplied, and the R^2 is then the
-# weighted one. An earlier version left both unweighted on the grounds that
-# the first stage is a prediction device, but that leaves Cov_weighted(eps,
-# X) nonzero (OLS only zeroes it in the metric it was fit in), which breaks
-# the lambda = rho*/rho identity the diagnostics rely on. Fitting weighted
-# keeps the fit, its R^2, and the population moments below all in one
-# metric. Uniform weights reproduce the unweighted result exactly.
+# Weighted when weights are supplied, so the fit, its R^2 and the moments
+# computed from its residuals share one metric. Uniform weights reproduce the
+# unweighted result.
 .fit_first_stage_r2 <- function(data, y_var, x_vars, outcome_scale, weights = NULL) {
   if (is.null(weights)) weights <- rep(1, nrow(data))
   if (outcome_scale == "log") {
@@ -204,7 +169,7 @@
 #'
 #' \strong{Final Estimation.} Using the fixed set of survivors, a fresh
 #' \code{B} subsamples are drawn (same rule as above) and, on each, both
-#' in-sample \eqn{R^2_{y,d}} and the regime diagnostic \eqn{\rho^*} (Eq. 12)
+#' in-sample \eqn{R^2_{y,d}} and the regime diagnostic \eqn{\rho^*}
 #' are computed -- the latter via a \code{\link{qa_fit}} call on that
 #' subsample, from which the realised quantile-gap adjustment
 #' \eqn{\tilde\eta_t} is obtained. Both are reported as a bootstrap mean and

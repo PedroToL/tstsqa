@@ -29,3 +29,7 @@
 * README updated for the new checks, the weights and the screening columns.
   Two scripts in `dev/` no longer use the removed `k_folds` and `plotting`
   arguments.
+* Comments and documentation describe the current code only. Notes on
+  earlier versions, the shelved Python port and development status are gone,
+  and the outdated claim that the `z ~ X` regressions in `qa_diagnose()` are
+  unweighted is removed.

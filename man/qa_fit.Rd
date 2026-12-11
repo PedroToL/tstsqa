@@ -161,16 +161,9 @@ rise, and \code{rank_spearman} is the Spearman correlation between
 predicted and adjusted values. Zero reversals means the adjustment keeps
 the ordering of the predictions exactly.
 
-On the boundary of the gap, an earlier version of this
-function overrode that extrapolation with a windowed linear
-approximation, built to keep results reproducible against an
-(since-shelved) Python port; Monte Carlo validation found that override
-introduced a systematic downward bias in recovered variance, since a
-linear approximation understates the genuinely accelerating shape
-\eqn{\hat\eta(p)} takes near the extremes. Plain spline extrapolation
-(the current behavior) was empirically closer to unbiased across
-repeated simulation, at the cost of occasional instability in
-individual replications.
+Beyond the grid the adjustment is \code{smooth.spline}'s own linear
+extrapolation, which can be unstable in a single sample when few
+observations fall there.
 
 \code{family} is only ever used on the \code{"level"} branch. The
 \code{"log"} branch always fits \code{lm(log(y) ~ X)}, since that specific

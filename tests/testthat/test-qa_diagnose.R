@@ -4,9 +4,8 @@
 
 # ---------------------------------------------------------------------------
 # Shared toy dataset: X1, X3 genuinely predict y; X2 barely predicts y but
-# strongly predicts z1 (the pathological predictor Section 5.4's S_i(z_k)
-# screen is meant to catch); z2 depends only on the "good" predictors.
-# Matches the dataset used throughout interactive validation.
+# strongly predicts z1 (the predictor the S_i(z_k) screen of Section 4.4 is
+# meant to catch); z2 depends only on the "good" predictors.
 # ---------------------------------------------------------------------------
 make_toy_data <- function(seed = 7, n = 3000) {
   set.seed(seed)
@@ -126,12 +125,9 @@ test_that("donor_weights runs end-to-end and now moves both R2_y_donor and rho_s
   set.seed(1)
   w <- runif(nrow(d$donor), 0.5, 2)
 
-  # The first stage is now fit WEIGHTED when donor_weights is supplied, and
-  # R^2_{y,d} is the weighted R^2 of that fit, so both it and rho_star
-  # respond to weighting. (An earlier version fit unweighted and computed an
-  # unweighted R^2, so R2_y_donor was invariant to donor_weights; that was
-  # changed because an unweighted fit leaves Cov_weighted(eps, X) nonzero,
-  # which breaks lambda = rho*/rho.)
+  # The first stage is fit with donor_weights when supplied, and R^2_{y,d} is
+  # the weighted R^2 of that fit, so both it and rho_star respond to the
+  # weights.
   set.seed(99)
   result_unweighted <- suppressWarnings(qa_diagnose(
     d$donor, d$target, "y", c("z1", "z2"), c("X1", "X2", "X3"), B = 10, verbose = 0

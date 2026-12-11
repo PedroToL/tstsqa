@@ -234,7 +234,7 @@ search: all survivors form the final predictor set directly.
 
 \strong{Final Estimation.} Using the fixed set of survivors, a fresh
 \code{B} subsamples are drawn (same rule as above) and, on each, both
-in-sample \eqn{R^2_{y,d}} and the regime diagnostic \eqn{\rho^*} (Eq. 12)
+in-sample \eqn{R^2_{y,d}} and the regime diagnostic \eqn{\rho^*}
 are computed -- the latter via a \code{\link{qa_fit}} call on that
 subsample, from which the realised quantile-gap adjustment
 \eqn{\tilde\eta_t} is obtained. Both are reported as a bootstrap mean and

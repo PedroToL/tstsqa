@@ -3,8 +3,7 @@
 
 # ---------------------------------------------------------------------------
 # Shared toy dataset, reused across tests. Log-linear DGP with substantial
-# unexplained variance, matching the dataset used during interactive
-# validation (see tests/toy_example.R history).
+# unexplained variance.
 # ---------------------------------------------------------------------------
 make_toy_data <- function(seed = 123, n = 5000) {
   set.seed(seed)
@@ -115,12 +114,10 @@ test_that("print() shows the family only for the level-scale branch", {
 })
 
 test_that("the default family never spuriously triggers the log-scale ignored warning", {
-  # Regression test: identical() on two family objects is FALSE even when
-  # both are stats::gaussian(link = "log"), since each call to gaussian()
-  # creates fresh closures with distinct environments. An earlier version
-  # of this check used identical(family, stats::gaussian(link="log")) and
-  # fired the "ignored" warning on EVERY outcome_scale = "log" call,
-  # regardless of whether family was actually non-default.
+  # identical() on two family objects is FALSE even when both are
+  # stats::gaussian(link = "log"), since each call creates new closures. The
+  # check compares the family and link names, so the default family never
+  # triggers the warning.
   d <- make_toy_data()
   expect_no_ignored_warning <- function(expr) {
     fired <- FALSE

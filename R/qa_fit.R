@@ -1,18 +1,5 @@
-# --- Small internal helper: wrap the raw smooth.spline as a plain callable,
-# eta_spline(p), rather than requiring predict(eta_spline, p)$y.
-#
-# A windowed-OLS linear override for the sparse boundary region was tried
-# and reverted: it was built to fix R-vs-Python cross-implementation tail
-# instability (no longer a live concern -- the Python port is shelved), but
-# was found, via Monte Carlo validation, to introduce a systematic
-# DOWNWARD bias in recovered variance -- replacing a genuinely curved
-# (accelerating) tail shape with a flatter windowed-average linear
-# approximation understates how extreme the correction should be exactly
-# where it matters most for the distribution's variance. Plain spline
-# extrapolation (this version) was empirically closer to unbiased across
-# repeated simulation, at the cost of occasional instability in individual
-# replications -- a trade-off judged acceptable now that cross-language
-# matching is not a goal.
+# Wraps the fitted smoothing spline as a plain function of the position p.
+# Beyond the grid it is the spline's own linear extrapolation.
 .build_eta_function <- function(eta_spline_raw) {
   function(p) stats::predict(eta_spline_raw, p)$y
 }
@@ -78,16 +65,9 @@
 #' predicted and adjusted values. Zero reversals means the adjustment keeps
 #' the ordering of the predictions exactly.
 #'
-#' On the boundary of the gap, an earlier version of this
-#' function overrode that extrapolation with a windowed linear
-#' approximation, built to keep results reproducible against an
-#' (since-shelved) Python port; Monte Carlo validation found that override
-#' introduced a systematic downward bias in recovered variance, since a
-#' linear approximation understates the genuinely accelerating shape
-#' \eqn{\hat\eta(p)} takes near the extremes. Plain spline extrapolation
-#' (the current behavior) was empirically closer to unbiased across
-#' repeated simulation, at the cost of occasional instability in
-#' individual replications.
+#' Beyond the grid the adjustment is \code{smooth.spline}'s own linear
+#' extrapolation, which can be unstable in a single sample when few
+#' observations fall there.
 #'
 #' \code{family} is only ever used on the \code{"level"} branch. The
 #' \code{"log"} branch always fits \code{lm(log(y) ~ X)}, since that specific
@@ -222,18 +202,14 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   outcome_scale <- match.arg(outcome_scale)
 
   # --- Input validation: family (only meaningful for outcome_scale = "level")
-  # The "log" branch is always lm(log(y) ~ X): that specific OLS-on-log-scale
-  # form is what the paper's variance-restoration derivation assumes, so it
-  # is not a GLM family choice. `family` only ever reaches glm() below.
+  # The "log" branch always fits lm(log(y) ~ X), so `family` only reaches
+  # glm() on the "level" branch.
   if (!inherits(family, "family")) {
     stop("family must be a family object, e.g. stats::Gamma(link = \"log\") ",
          "or stats::gaussian(link = \"log\"). See ?family.")
   }
-  # NOTE: comparing family objects with identical() would be wrong here --
-  # two structurally identical calls to stats::gaussian(link = "log") are
-  # NOT identical() to each other, since each call creates fresh closures
-  # (linkfun, linkinv, etc.) with distinct environment pointers. Comparing
-  # the two fields that actually identify a family avoids that trap.
+  # Two calls to the same family constructor create different closures, so
+  # identical() would tell them apart; the family and link names do not.
   is_default_family <- identical(family$family, "gaussian") && identical(family$link, "log")
   if (outcome_scale == "log" && !is_default_family) {
     warning("family is ignored when outcome_scale = 'log': that branch always ",
@@ -300,10 +276,8 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   }
 
   # --- Input validation: donor/target categorical level consistency -------
-  # A level present in target but absent from donor is guaranteed to crash
-  # predict() the moment that row is reached (R has no coefficient for a
-  # level it never saw during fitting). Checked once, upfront, rather than
-  # letting this surface as a cryptic error mid-computation.
+  # A category observed in the target but not in the donor has no
+  # first-stage coefficient. Checked once, before any fitting.
   .check_factor_levels(donor_data, target_data, x_vars)
 
   # --- Input validation: outcome positivity under log scale --------------
@@ -344,25 +318,14 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   donor_weights <- donor_weights / mean(donor_weights)
 
   # --- Step 1-2: fit first-stage model on the appropriate scale -----------
-  # Log scale: ordinary least squares on log(y). Level scale: Gaussian GLM
-  # with a log link, so predictions on the response scale directly target
-  # E[y | X] in levels and the additive variance-restoration property holds
-  # without a back-transform (see the paper's Appendix D.1).
+  # Log scale: least squares on log(y). Level scale: a GLM with a log link,
+  # so the prediction is E[y | X] in levels (see the paper's Appendix D.1).
   #
-  # donor_weights IS passed to this fit. An earlier version deliberately
-  # left the fit unweighted, on the grounds that the first stage is a
-  # prediction device whose coefficients are never interpreted. That is
-  # true as far as it goes, but it breaks a property the downstream
-  # diagnostics rely on: OLS forces Cov(eps, X) = 0 only in the metric the
-  # model was fit in, so an unweighted fit paired with weighted population
-  # moments leaves Cov_weighted(eps, X) nonzero. In the CASEN application
-  # that wedge drove the lambda = rho*/rho identity off by up to 14% for
-  # the circumstance with the smallest |rho|. Fitting weighted restores the
-  # orthogonality in the same metric the moments are computed in.
-  #
-  # donor_weights defaults to rep(1, n) above when NULL, and passing
-  # uniform weights to lm()/glm() is identical to not passing weights at
-  # all, so the unweighted path is unchanged.
+  # The fit uses the same weights as the moments computed from its
+  # residuals. Least squares makes the residuals orthogonal to the predictors
+  # only in the metric it is fitted in, and the decompositions of the paper
+  # need that orthogonality in the weighted metric. Uniform weights give the
+  # unweighted fit.
   if (outcome_scale == "log") {
     y_model_d <- log(donor_data[[y_var]])
     fit_data <- cbind(donor_data, y_model_d)
@@ -379,10 +342,8 @@ qa_fit <- function(donor_data, target_data, y_var, x_vars,
   }
 
   # --- Step 3: quantile grid on the open interval (0, 1) -------------------
-  # Interior-only (never exactly 0 or 1): including the literal sample
-  # min/max as spline-fitting knots was tested and found to make things
-  # worse (forcing the spline through a single noisy extreme point distorts
-  # its shape trying to accommodate that one observation).
+  # Interior positions only. The sample minimum and maximum are single noisy
+  # points, and fitting the spline through them would distort its shape.
   p_grid <- seq(1 / (n_grid + 1), n_grid / (n_grid + 1), length.out = n_grid)
 
   # --- Step 4: weighted empirical quantile gap at each grid point ----------
